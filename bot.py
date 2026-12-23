@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-bot.py - Linh Bot (chat NVIDIA NIM + voice + ảnh qua OpenRouter) chạy trên GitHub Actions (Long Polling).
+bot.py - Linh Bot (chat: SandBase -> TokenRouter; voice + ảnh qua OpenRouter) chạy trên GitHub Actions (Long Polling).
 
 Khác bản chạy trên laptop:
 - Mọi khóa bí mật và nội dung nhân vật đọc từ GitHub Secrets (repo public không lộ gì).
@@ -40,7 +40,6 @@ def env(name, default=""):
 
 TELEGRAM_BOT_TOKEN = env("TELEGRAM_BOT_TOKEN")
 CHAT_ID = env("CHAT_ID")
-NVIDIA_API_KEY = env("NVIDIA_API_KEY")
 STATE_REPO = env("STATE_REPO")                  # Dạng "ten-github/linh-bot-data" (repo RIÊNG TƯ)
 STATE_REPO_TOKEN = env("STATE_REPO_TOKEN")      # Token quyền Contents: Read and write cho repo đó
 
@@ -65,23 +64,29 @@ PROACTIVE_INSTRUCTION = env("PROACTIVE_INSTRUCTION", DEFAULT_PROACTIVE_INSTRUCTI
 # ============================================================
 # HẰNG SỐ HỆ THỐNG
 # ============================================================
-NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
-NVIDIA_MODEL = env("NVIDIA_MODEL", "moonshotai/kimi-k3.1-pro")
-NVIDIA_REASONING_EFFORT = env("NVIDIA_REASONING_EFFORT", "low")   # low / high / max (mặc định của model là max); để trống = không gửi
+SANDBASE_API_KEY = env("SANDBASE_API_KEY")
+SANDBASE_URL = "https://api.sandbase.ai/v1/chat/completions"
+SANDBASE_MODEL = env("SANDBASE_MODEL", "deepseek/deepseek-v4.1-flash:free")
+TOKENROUTER_API_KEY = env("TOKENROUTER_API_KEY")
+TOKENROUTER_URL = "https://api.tokenrouter.com/v1/chat/completions"
+TOKENROUTER_MODEL = env("TOKENROUTER_MODEL", "deepseek/deepseek-v4.1-flash-1214-free")
+OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_MODEL = env("OPENROUTER_MODEL", "deepseek/deepseek-v4.1-flash")   # Chỉ dùng nếu tự thêm openrouter vào LLM_ORDER
+LLM_ORDER = env("LLM_ORDER", "sandbase,tokenrouter")   # SandBase chính, TokenRouter dự phòng
 GH_API = "https://api.github.com"
 STATE_FILE = env("STATE_FILE", "state.json")   # Tên file lưu bộ nhớ; 2 bot dùng chung repo dữ liệu thì mỗi bot một tên
 
-MEMORY_WINDOW = 15           # Số tin gần nhất gửi kèm làm ngữ cảnh mỗi lần gọi API
-MAX_STORED_MESSAGES = 60000     # Chỉ cần lưu hơn 14 tin một chút -> mỗi lần lưu rất nhẹ
+MEMORY_WINDOW = 14           # Số tin gần nhất gửi kèm làm ngữ cảnh mỗi lần gọi API
+MAX_STORED_MESSAGES = 60     # Chỉ cần lưu hơn 14 tin một chút -> mỗi lần lưu rất nhẹ
 POLL_TIMEOUT = 20            # Long Polling: Telegram giữ kết nối tối đa 20s nếu chưa có tin mới
 RETRY_DELAY = 5              # Giây chờ khi lỗi mạng / lỗi API trước khi thử lại
 MAX_RETRY_PER_UPDATE = 3     # Một tin nhắn lỗi tối đa 3 lần thì bỏ qua
 
 # --- Tính năng Linh chủ động nhắn trước khi chủ nhân im lặng ---
 PROACTIVE_ENABLED = True
-PROACTIVE_MIN_IDLE = 1 * 1800
-PROACTIVE_MAX_IDLE = 1 * 3600
-MAX_UNANSWERED_PROACTIVE = 20000     # Nhắn trước tối đa 2 tin liên tiếp nếu chưa được trả lời
+PROACTIVE_MIN_IDLE = 2 * 3600
+PROACTIVE_MAX_IDLE = 3 * 3600
+MAX_UNANSWERED_PROACTIVE = 2     # Nhắn trước tối đa 2 tin liên tiếp nếu chưa được trả lời
 QUIET_START_HOUR = 0             # Không nhắn trước từ 0h...
 QUIET_END_HOUR = 7               # ...đến 7h sáng (theo TZ_OFFSET_HOURS)
 PROACTIVE_RETRY_DELAY = 60
@@ -101,7 +106,6 @@ TTS_URL = "https://openrouter.ai/api/v1/audio/speech"
 IMAGE_MODEL = env("IMAGE_MODEL", "recraft/recraft-v4.1-flash-v2:free")
 TTS_MODEL = env("TTS_MODEL", "heygen/heygen-voice-1-turbo:free")   # Bản free ngừng ngày 30/11/2026
 TTS_VOICE = env("TTS_VOICE", "nadine")
-NVIDIA_MAX_TOKENS = max(512, env_int("NVIDIA_MAX_TOKENS", 2048))   # Gồm cả token suy nghĩ của model
 TTS_SAMPLE_RATE = env_int("TTS_SAMPLE_RATE", 44100)   # HeyGen Voice Turbo trả PCM 44.1 kHz, mono, 16-bit
 IMAGE_ENABLED = env("IMAGE_ENABLED", "1") != "0"
 VOICE_ENABLED = env("VOICE_ENABLED", "1") != "0"
@@ -120,7 +124,7 @@ class RedactFormatter(logging.Formatter):
 
     def format(self, record):
         text = super().format(record)
-        for secret in (TELEGRAM_BOT_TOKEN, NVIDIA_API_KEY, STATE_REPO_TOKEN, OPENROUTER_API_KEY):
+        for secret in (TELEGRAM_BOT_TOKEN, TOKENROUTER_API_KEY, STATE_REPO_TOKEN, OPENROUTER_API_KEY, SANDBASE_API_KEY):
             if secret:
                 text = text.replace(secret, "***")
         return text
@@ -299,7 +303,7 @@ def send_typing(chat_id):
 
 
 # ============================================================
-# NVIDIA NIM API (model GLM-5.3-Flash)
+# CHAT LLM (SandBase -> TokenRouter)
 # ============================================================
 # Các mẫu nhận diện câu trả lời "vô nghĩa" do model sinh lỗi
 CJK_PATTERN = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")  # chữ Trung/Nhật/Hàn
@@ -344,74 +348,142 @@ def trim_incomplete(text):
 
 
 THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S | re.I)   # Phòng model lỡ in phần suy nghĩ vào nội dung
-nim_state = {"send_effort": True}   # Tự tắt nếu endpoint từ chối tham số reasoning_effort
+
+LLM_NAMES = {"sandbase": "SandBase", "openrouter": "OpenRouter", "tokenrouter": "TokenRouter"}
+llm_pause = {name: 0.0 for name in LLM_NAMES}                          # Nhà cung cấp nào đang tạm bị bỏ qua đến lúc nào
+llm_info = {name: {"last_ok": 0.0, "last_error": ""} for name in LLM_NAMES}   # Dùng cho lệnh /llm
+llm_dropped = {name: set() for name in LLM_NAMES}                      # Tham số tùy chọn (thinking/reasoning) mà nhà cung cấp đã từ chối
+llm_flags = {"or_reasoning_low": False}                                # Chỉ dùng nếu tự bật OpenRouter trong LLM_ORDER
 
 
-def check_llm_response(resp):
-    """Nếu NVIDIA NIM trả lỗi HTTP thì ghi rõ lý do (vd: 402 hết credit, 422 sai tham số, 429 quá giới hạn) rồi ném lỗi."""
-    if resp.status_code < 400:
-        return
-    reason = ""
+class LLMError(Exception):
+    """Lỗi khi gọi một nhà cung cấp chat. status = mã HTTP (None nếu lỗi mạng/dữ liệu/nội dung)."""
+
+    def __init__(self, provider, status, reason, content_problem=False):
+        where = "HTTP {}".format(status) if status else "lỗi mạng/dữ liệu"
+        super().__init__("{} {}: {}".format(LLM_NAMES.get(provider, provider), where, reason))
+        self.provider, self.status, self.reason = provider, status, reason
+        self.content_problem = content_problem   # True = dịch vụ vẫn sống nhưng trả lời lỗi/vô nghĩa
+
+
+def scrub(text):
+    """Che mọi khóa bí mật trong một đoạn văn bản."""
+    for secret in (TELEGRAM_BOT_TOKEN, TOKENROUTER_API_KEY, STATE_REPO_TOKEN, OPENROUTER_API_KEY, SANDBASE_API_KEY):
+        if secret:
+            text = text.replace(secret, "***")
+    return text
+
+
+def llm_key(provider):
+    return {"sandbase": SANDBASE_API_KEY, "openrouter": OPENROUTER_API_KEY, "tokenrouter": TOKENROUTER_API_KEY}[provider]
+
+
+def llm_model(provider):
+    return {"sandbase": SANDBASE_MODEL, "openrouter": OPENROUTER_MODEL, "tokenrouter": TOKENROUTER_MODEL}[provider]
+
+
+def llm_url(provider):
+    return {"sandbase": SANDBASE_URL, "openrouter": OPENROUTER_CHAT_URL, "tokenrouter": TOKENROUTER_URL}[provider]
+
+
+def llm_order():
+    """Danh sách nhà cung cấp theo LLM_ORDER, bỏ cái nào chưa có khóa."""
+    order = []
+    for name in LLM_ORDER.split(","):
+        name = name.strip().lower()
+        if name in LLM_NAMES and name not in order and llm_key(name):
+            order.append(name)
+    return order
+
+
+def llm_error_text(resp):
+    """Lấy lý do lỗi từ phản hồi HTTP (thông tin hệ thống, không chứa nội dung chat)."""
     try:
         data = resp.json()
         if isinstance(data, dict):
             error = data.get("error")
             reason = (error.get("message") if isinstance(error, dict) else error) \
                 or data.get("message") or data.get("detail") or ""
+            if reason:
+                return str(reason)
     except ValueError:
         pass
-    # Thông báo lỗi của API là thông tin hệ thống (không chứa nội dung chat), cắt ngắn cho gọn
-    logging.error("NVIDIA NIM HTTP %s: %s", resp.status_code, str(reason or resp.text)[:200])
-    resp.raise_for_status()
+    return str(resp.text)[:200]
 
 
-def post_nim(payload):
-    """Gọi endpoint chat/completions của NVIDIA NIM (định dạng tương thích OpenAI)."""
-    headers = {
-        "Authorization": "Bearer {}".format(NVIDIA_API_KEY),
-        "Content-Type": "application/json",
-        "Accept": "application/json",
+def llm_request(provider, messages, attempt):
+    """Dựng payload cho từng nhà cung cấp. attempt 0 = lần đầu, 1 = lần thử lại với nhiệt độ thấp hơn."""
+    temperature = {"sandbase": (1.0, 0.7), "openrouter": (0.9, 0.7), "tokenrouter": (1.0, 0.7)}[provider][attempt]
+    payload = {
+        "model": llm_model(provider),
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": 1000,
+        "stream": False,
     }
-    # (5s kết nối, 90s chờ phản hồi) - model có suy nghĩ nên chờ lâu hơn bình thường
-    return session.post(NVIDIA_URL, headers=headers, json=payload, timeout=(5, 90))
+    if provider == "openrouter":
+        # Model lai suy luận: tắt suy luận cho nhanh/rẻ. Nếu endpoint bắt buộc suy luận thì dùng mức thấp, ẩn phần suy nghĩ.
+        payload["reasoning"] = {"effort": "low", "exclude": True} if llm_flags["or_reasoning_low"] else {"enabled": False}
+    else:
+        # TokenRouter (trực tiếp hoặc qua SandBase): model V4 mặc định BẬT chế độ suy nghĩ -> tắt hẳn
+        payload["thinking"] = {"type": "disabled"}
+    for param in llm_dropped[provider]:
+        payload.pop(param, None)   # Bỏ tham số mà nhà cung cấp này đã từ chối trước đó
+    return payload
 
 
-def call_llm(messages):
-    """
-    Gửi messages tới NVIDIA NIM (GLM-5.3-Flash). Câu trả lời lỗi/vô nghĩa bị loại và thử lại 1 lần
-    với nhiệt độ thấp hơn và nhiều token hơn. Lỗi HTTP/timeout sẽ ném exception cho vòng lặp chính xử lý.
-    """
+def post_llm(provider, payload):
+    """Gọi API OpenAI-compatible bằng Bearer key; không giả lập client."""
+    headers = {"Authorization": "Bearer {}".format(llm_key(provider)), "Content-Type": "application/json"}
+    return session.post(llm_url(provider), headers=headers, json=payload, timeout=(5, 60))
+
+
+def complete_with(provider, messages):
+    """Gọi MỘT nhà cung cấp, tối đa 2 lần nếu câu trả lời lỗi/vô nghĩa. Thất bại thì ném LLMError."""
+
+    def do_post(cur_payload):
+        return post_llm(provider, cur_payload)
+
     last_problem = "không rõ"
     for attempt in range(2):
-        payload = {
-            "model": NVIDIA_MODEL,
-            "messages": messages,
-            "temperature": 0.9 if attempt == 0 else 0.7,   # Tối đa 1.0 theo tài liệu; lần thử lại hạ xuống cho ổn định
-            # GLM-5.3-Flash LUÔN bật chế độ suy nghĩ và phần suy nghĩ cũng tính vào max_tokens, nên để rộng tay;
-            # lần thử lại tăng thêm 50% phòng khi phần suy nghĩ đã ăn hết ngân sách ở lần đầu.
-            "max_tokens": NVIDIA_MAX_TOKENS if attempt == 0 else NVIDIA_MAX_TOKENS * 3 // 2,
-            "stream": False,
-        }
-        # reasoning_effort (low/high/max, mặc định max) giới hạn mức suy nghĩ. Chat nhập vai chỉ cần "low" cho nhanh.
-        if NVIDIA_REASONING_EFFORT and nim_state["send_effort"]:
-            payload["reasoning_effort"] = NVIDIA_REASONING_EFFORT
+        payload = llm_request(provider, messages, attempt)
+        try:
+            resp = do_post(payload)
 
-        resp = post_nim(payload)
+            # Nhà cung cấp từ chối một tham số tùy chọn (HTTP 400/422 nhắc tên tham số) -> bỏ tham số và gọi lại
+            if resp.status_code in (400, 422):
+                low = resp.text.lower()
+                if provider == "openrouter" and "reasoning" in low and not llm_flags["or_reasoning_low"]:
+                    llm_flags["or_reasoning_low"] = True
+                    payload = llm_request(provider, messages, attempt)
+                    resp = do_post(payload)
+                else:
+                    for param in ("thinking", "reasoning"):
+                        if param in payload and param in low:
+                            llm_dropped[provider].add(param)
+                            logging.warning("%s không nhận tham số %s, bỏ tham số này từ giờ", LLM_NAMES[provider], param)
+                            payload.pop(param)
+                            resp = do_post(payload)
+                            break
+        except Exception as e:
+            # Mất mạng, timeout, lỗi SSL...
+            raise LLMError(provider, None, "{}: {}".format(type(e).__name__, scrub(str(e))[:120]))
 
-        # Endpoint từ chối tham số lạ (HTTP 400/422 nhắc tới reasoning_effort): bỏ tham số và gọi lại
-        if resp.status_code in (400, 422) and "reasoning_effort" in resp.text:
-            nim_state["send_effort"] = False
-            logging.warning("NVIDIA NIM không nhận reasoning_effort, bỏ tham số này từ giờ")
-            payload.pop("reasoning_effort", None)
-            resp = post_nim(payload)
+        if resp.status_code >= 400:
+            raise LLMError(provider, resp.status_code, scrub(llm_error_text(resp))[:200])
+        try:
+            data = resp.json()
+        except ValueError:
+            # Thường là trang HTML chặn của WAF/proxy (vd bị chặn client) chứ không phải JSON:
+            # ghi thêm mã HTTP + Content-Type + đoạn đầu thân (đã che khóa) để chẩn đoán được.
+            snippet = " ".join(scrub(str(resp.text)).split())[:200]
+            raise LLMError(provider, None, "phản hồi không phải JSON (HTTP {}, {}): {}".format(
+                resp.status_code, resp.headers.get("Content-Type", "?"), snippet))
+        if not isinstance(data, dict) or data.get("error") or not data.get("choices"):
+            detail = data.get("error") if isinstance(data, dict) else data
+            raise LLMError(provider, None, "dữ liệu lỗi/rỗng: {}".format(scrub(str(detail))[:150]))
 
-        check_llm_response(resp)
-        data = resp.json()
-        choices = data.get("choices") if isinstance(data, dict) else None
-        if not choices:
-            raise ValueError("NVIDIA NIM trả về dữ liệu rỗng")
-
-        choice = choices[0]
+        choice = data["choices"][0]
         content = ((choice.get("message") or {}).get("content") or "").strip()
         content = THINK_BLOCK.sub("", content).strip()
 
@@ -425,10 +497,77 @@ def call_llm(messages):
 
         # Log công khai: chỉ ghi lý do và độ dài, KHÔNG ghi nội dung
         last_problem = problem
-        logging.warning("Loại câu trả lời lỗi (%s), lần %s, dài %s ký tự", problem, attempt + 1, len(content))
+        logging.warning("%s: loại câu trả lời lỗi (%s), lần %s, dài %s ký tự",
+                        LLM_NAMES[provider], problem, attempt + 1, len(content))
 
-    # Lỗi cả 2 lần -> ném exception: KHÔNG gửi, KHÔNG lưu vào bộ nhớ, vòng lặp chính sẽ thử lại
-    raise ValueError("NVIDIA NIM trả lời lỗi 2 lần liền: {}".format(last_problem))
+    raise LLMError(provider, None, "trả lời lỗi 2 lần liền: {}".format(last_problem), content_problem=True)
+
+
+def llm_apply_pause(provider, err):
+    """Tạm bỏ qua nhà cung cấp vừa lỗi để lần sau khỏi chờ vô ích."""
+    status = err.status
+    if err.content_problem:
+        seconds = 0        # Dịch vụ vẫn sống, chỉ là câu trả lời xấu -> không cần tạm dừng
+    elif status in (401, 402, 403, 404):
+        seconds = 3600     # Sai khóa / hết credit / bị chặn client / sai tên model
+    elif status == 429:
+        seconds = 300      # Quá giới hạn lượt gọi
+    elif status is None or status >= 500:
+        seconds = 120      # Lỗi mạng / timeout / lỗi phía nhà cung cấp
+    else:
+        seconds = 0        # 400/422...: lỗi của riêng yêu cầu này (vd bộ lọc nội dung) -> chỉ chuyển sang dự phòng
+    if seconds:
+        llm_pause[provider] = time.time() + seconds
+
+
+def call_llm(messages):
+    """Thử lần lượt từng nhà cung cấp theo LLM_ORDER; cái nào lỗi thì chuyển sang cái kế tiếp."""
+    order = llm_order()
+    if not order:
+        raise LLMError("none", None, "chưa có khóa nhà cung cấp chat nào")
+
+    now = time.time()
+    candidates = [p for p in order if llm_pause[p] <= now] or order   # Tất cả đang tạm dừng thì vẫn thử lần lượt
+    errors = []
+    for provider in candidates:
+        try:
+            reply = complete_with(provider, messages)
+        except LLMError as e:
+            text = scrub(str(e))
+            llm_info[provider]["last_error"] = text[:160]
+            llm_apply_pause(provider, e)
+            logging.error("Chat %s", text[:200])
+            errors.append(text[:120])
+            continue
+        llm_info[provider]["last_ok"] = time.time()
+        if provider != order[0]:
+            logging.warning("Đã trả lời bằng nhà cung cấp dự phòng: %s", LLM_NAMES[provider])
+        return reply
+
+    raise LLMError("all", None, " | ".join(errors))
+
+
+def llm_status_text():
+    """Báo cáo nhà cung cấp chat đang dùng, cái nào đang tạm dừng và lỗi gần nhất (lệnh /llm)."""
+    order = llm_order()
+    lines = ["Trạng thái chat:"]
+    if not order:
+        lines.append("• CHƯA có khóa nào (cần SANDBASE_API_KEY hoặc TOKENROUTER_API_KEY)")
+    for i, provider in enumerate(order):
+        info = llm_info[provider]
+        parts = ["{} ({})".format(llm_model(provider), "chính" if i == 0 else "dự phòng")]
+        if llm_pause[provider] > time.time():
+            parts.append("đang tạm dừng {}".format(fmt_duration(llm_pause[provider] - time.time())))
+        if info["last_ok"]:
+            parts.append("trả lời gần nhất {} trước".format(fmt_duration(time.time() - info["last_ok"])))
+        if info["last_error"]:
+            parts.append("lỗi gần nhất: {}".format(info["last_error"]))
+        lines.append("• {}: {}".format(LLM_NAMES[provider], "; ".join(parts)))
+    skipped = [LLM_NAMES[n.strip().lower()] for n in LLM_ORDER.split(",")
+               if n.strip().lower() in LLM_NAMES and n.strip().lower() not in order]
+    if skipped:
+        lines.append("• Bỏ qua vì chưa có khóa: {}".format(", ".join(skipped)))
+    return "\n".join(lines)
 
 
 def build_context(history):
@@ -603,7 +742,7 @@ def media_blocked(kind):
 
 def media_note_error(kind, message):
     """Lưu lý do lỗi gần nhất của voice/ảnh để lệnh /media hiển thị (đã che khóa bí mật)."""
-    for secret in (TELEGRAM_BOT_TOKEN, NVIDIA_API_KEY, STATE_REPO_TOKEN, OPENROUTER_API_KEY):
+    for secret in (TELEGRAM_BOT_TOKEN, TOKENROUTER_API_KEY, STATE_REPO_TOKEN, OPENROUTER_API_KEY, SANDBASE_API_KEY):
         if secret:
             message = message.replace(secret, "***")
     media_info[kind]["last_error"] = message[:160]
@@ -946,6 +1085,11 @@ def handle_update(update):
             send_message(chat_id, media_status_text())
         return True
 
+    # Lệnh /llm: xem nhà cung cấp chat đang dùng, cái nào đang tạm dừng, lỗi gần nhất
+    if command.startswith("/llm"):
+        send_message(chat_id, llm_status_text())
+        return True
+
     # Lệnh /anh: gửi ngay một ảnh
     if command.startswith("/anh"):
         if not (OPENROUTER_API_KEY and IMAGE_ENABLED) or media_blocked("image"):
@@ -1021,17 +1165,19 @@ def main():
         name for name, value in (
             ("TELEGRAM_BOT_TOKEN", TELEGRAM_BOT_TOKEN),
             ("CHAT_ID", CHAT_ID),
-            ("NVIDIA_API_KEY", NVIDIA_API_KEY),
             ("STATE_REPO", STATE_REPO),
             ("STATE_REPO_TOKEN", STATE_REPO_TOKEN),
         ) if not value
     ]
+    if not llm_order():
+        missing.append("khóa chat (SANDBASE_API_KEY hoặc TOKENROUTER_API_KEY)")
     if missing:
         logging.error("Thiếu secret: %s", ", ".join(missing))
         return 1
 
     deadline = time.time() + RUN_SECONDS
     logging.info("=== Bot khởi động (chạy tối đa %s giây) ===", RUN_SECONDS)
+    logging.info("Chat: thứ tự nhà cung cấp = %s", ", ".join(llm_order()) or "chưa có")
 
     if not startup_sync():
         return 1
