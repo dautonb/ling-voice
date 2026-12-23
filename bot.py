@@ -77,17 +77,17 @@ LLM_ORDER = env("LLM_ORDER", "sandbase,tokenrouter")   # SandBase chính, TokenR
 GH_API = "https://api.github.com"
 STATE_FILE = env("STATE_FILE", "state.json")   # Tên file lưu bộ nhớ; 2 bot dùng chung repo dữ liệu thì mỗi bot một tên
 
-MEMORY_WINDOW = 14           # Số tin gần nhất gửi kèm làm ngữ cảnh mỗi lần gọi API
-MAX_STORED_MESSAGES = 60     # Chỉ cần lưu hơn 14 tin một chút -> mỗi lần lưu rất nhẹ
+MEMORY_WINDOW = 39           # Số tin gần nhất gửi kèm làm ngữ cảnh mỗi lần gọi API
+MAX_STORED_MESSAGES = 60000     # Chỉ cần lưu hơn 14 tin một chút -> mỗi lần lưu rất nhẹ
 POLL_TIMEOUT = 20            # Long Polling: Telegram giữ kết nối tối đa 20s nếu chưa có tin mới
 RETRY_DELAY = 5              # Giây chờ khi lỗi mạng / lỗi API trước khi thử lại
 MAX_RETRY_PER_UPDATE = 3     # Một tin nhắn lỗi tối đa 3 lần thì bỏ qua
 
 # --- Tính năng Linh chủ động nhắn trước khi chủ nhân im lặng ---
 PROACTIVE_ENABLED = True
-PROACTIVE_MIN_IDLE = 2 * 3600
-PROACTIVE_MAX_IDLE = 3 * 3600
-MAX_UNANSWERED_PROACTIVE = 2     # Nhắn trước tối đa 2 tin liên tiếp nếu chưa được trả lời
+PROACTIVE_MIN_IDLE = 1 * 1800
+PROACTIVE_MAX_IDLE = 1 * 3600
+MAX_UNANSWERED_PROACTIVE = 20000     # Nhắn trước tối đa 2 tin liên tiếp nếu chưa được trả lời
 QUIET_START_HOUR = 0             # Không nhắn trước từ 0h...
 QUIET_END_HOUR = 7               # ...đến 7h sáng (theo TZ_OFFSET_HOURS)
 PROACTIVE_RETRY_DELAY = 60
@@ -119,7 +119,7 @@ MEDIA_PAUSE_CONFIG_ERROR = 3600                        # Lỗi khóa/credit/tên
 # --- Ảnh buổi sáng: Seedream 5.5 trên SandBase, mỗi ngày 1 tấm (TRẢ PHÍ ~$0.02/ảnh 1K) ---
 SANDBASE_RUN_URL = "https://api.sandbase.ai/v1/run"
 DAILY_PHOTO_MODEL = env("DAILY_PHOTO_MODEL", "bytedance/seedream/5.5")
-DAILY_PHOTO_ENABLED = env("DAILY_PHOTO_ENABLED", "1") != "0"
+DAILY_PHOTO_ENABLED = env("DAILY_PHOTO_ENABLED", "2") != "0"
 DAILY_PHOTO_HOUR = env_int("DAILY_PHOTO_HOUR", 8)      # Giờ gửi (theo TZ_OFFSET_HOURS)
 DAILY_PHOTO_WINDOW = 3                                 # Bot bận/khởi động trễ thì vẫn gửi bù trong 3 giờ
 DAILY_PHOTO_MAX_TRIES = 3                              # Tối đa 3 lần thử mỗi ngày (tránh đốt tiền khi lỗi)
@@ -1093,7 +1093,7 @@ PHOTO_PROMPT = env("PHOTO_PROMPT", (
 ))
 # Lời kèm ảnh dùng nhân vật riêng (không dùng SYSTEM_PROMPT) để chữ luôn khớp với ảnh.
 PHOTO_CAPTION_PROMPT = env("PHOTO_CAPTION_PROMPT", (
-    "Bạn là Linh, 25 tuổi. Xưng 'em', gọi 'anh'. Viết tiếng Việt, ngắn gọn, tự nhiên."
+    "Bạn là Linh, 19 tuổi. Xưng 'em', gọi 'anh'. Viết tiếng Việt, ngắn gọn, tự nhiên."
 ))
 
 photo_timer = {"retry_at": 0.0}
