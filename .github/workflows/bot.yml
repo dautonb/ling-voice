@@ -51,6 +51,11 @@ jobs:
       SYSTEM_PROMPT: ${{ secrets.SYSTEM_PROMPT }}
       STYLE_REMINDER: ${{ secrets.STYLE_REMINDER }}
       PROACTIVE_INSTRUCTION: ${{ secrets.PROACTIVE_INSTRUCTION }}
+      PHOTO_SCENES: ${{ secrets.PHOTO_SCENES }}
+      PHOTO_OUTFITS: ${{ secrets.PHOTO_OUTFITS }}
+      PHOTO_SETTINGS: ${{ secrets.PHOTO_SETTINGS }}
+      PHOTO_PROMPT: ${{ secrets.PHOTO_PROMPT }}
+      PHOTO_CAPTION_PROMPT: ${{ secrets.PHOTO_CAPTION_PROMPT }}
       RUN_SECONDS: "20400"        # Bot tự thoát sau 5h40m để còn kịp nối lượt kế tiếp
       TZ_OFFSET_HOURS: "7"        # Múi giờ Việt Nam (UTC+7) để tính giờ yên lặng
       PYTHONUNBUFFERED: "1"       # In log ra ngay, không bị giữ đệm
