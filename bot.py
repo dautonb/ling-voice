@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-bot.py - Linh Bot (chat: SandBase -> TokenRouter; voice + ảnh qua OpenRouter) chạy trên GitHub Actions (Long Polling).
+bot.py - Linh Bot (chat: SandBase -> TokenRouter; voice qua OpenRouter; ảnh sáng qua SandBase) chạy trên GitHub Actions (Long Polling).
 
 Khác bản chạy trên laptop:
 - Mọi khóa bí mật và nội dung nhân vật đọc từ GitHub Secrets (repo public không lộ gì).
@@ -24,7 +24,6 @@ import subprocess
 import sys
 import threading
 import time
-import unicodedata
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
@@ -77,22 +76,22 @@ LLM_ORDER = env("LLM_ORDER", "sandbase,tokenrouter")   # SandBase chính, TokenR
 GH_API = "https://api.github.com"
 STATE_FILE = env("STATE_FILE", "state.json")   # Tên file lưu bộ nhớ; 2 bot dùng chung repo dữ liệu thì mỗi bot một tên
 
-MEMORY_WINDOW = 39           # Số tin gần nhất gửi kèm làm ngữ cảnh mỗi lần gọi API
-MAX_STORED_MESSAGES = 60000     # Chỉ cần lưu hơn 14 tin một chút -> mỗi lần lưu rất nhẹ
+MEMORY_WINDOW = 14           # Số tin gần nhất gửi kèm làm ngữ cảnh mỗi lần gọi API
+MAX_STORED_MESSAGES = 60     # Chỉ cần lưu hơn 14 tin một chút -> mỗi lần lưu rất nhẹ
 POLL_TIMEOUT = 20            # Long Polling: Telegram giữ kết nối tối đa 20s nếu chưa có tin mới
 RETRY_DELAY = 5              # Giây chờ khi lỗi mạng / lỗi API trước khi thử lại
 MAX_RETRY_PER_UPDATE = 3     # Một tin nhắn lỗi tối đa 3 lần thì bỏ qua
 
 # --- Tính năng Linh chủ động nhắn trước khi chủ nhân im lặng ---
 PROACTIVE_ENABLED = True
-PROACTIVE_MIN_IDLE = 1 * 1800
-PROACTIVE_MAX_IDLE = 1 * 3600
-MAX_UNANSWERED_PROACTIVE = 20000     # Nhắn trước tối đa 2 tin liên tiếp nếu chưa được trả lời
+PROACTIVE_MIN_IDLE = 2 * 3600
+PROACTIVE_MAX_IDLE = 3 * 3600
+MAX_UNANSWERED_PROACTIVE = 2     # Nhắn trước tối đa 2 tin liên tiếp nếu chưa được trả lời
 QUIET_START_HOUR = 0             # Không nhắn trước từ 0h...
 QUIET_END_HOUR = 7               # ...đến 7h sáng (theo TZ_OFFSET_HOURS)
 PROACTIVE_RETRY_DELAY = 60
 
-# --- Voice + ảnh qua OpenRouter (tùy chọn: thiếu OPENROUTER_API_KEY thì bot chỉ nhắn chữ) ---
+# --- Voice qua OpenRouter (tùy chọn: thiếu OPENROUTER_API_KEY thì không có voice) ---
 def env_int(name, default):
     """Đọc số nguyên từ biến môi trường; sai định dạng thì dùng mặc định."""
     try:
@@ -102,16 +101,12 @@ def env_int(name, default):
 
 
 OPENROUTER_API_KEY = env("OPENROUTER_API_KEY")
-IMAGE_URL = "https://openrouter.ai/api/v1/images"
 TTS_URL = "https://openrouter.ai/api/v1/audio/speech"
-IMAGE_MODEL = env("IMAGE_MODEL", "recraft/recraft-v4.1-flash-v2:free")
 TTS_MODEL = env("TTS_MODEL", "heygen/heygen-voice-1-turbo:free")   # Bản free ngừng ngày 30/11/2026
 TTS_VOICE = env("TTS_VOICE", "nadine")
 TTS_SAMPLE_RATE = env_int("TTS_SAMPLE_RATE", 44100)   # HeyGen Voice Turbo trả PCM 44.1 kHz, mono, 16-bit
-IMAGE_ENABLED = env("IMAGE_ENABLED", "1") != "0"
 VOICE_ENABLED = env("VOICE_ENABLED", "1") != "0"
 VOICE_EVERY_N = max(1, env_int("VOICE_EVERY_N", 1))    # Cứ N tin trả lời thì kèm 1 voice
-IMAGE_EVERY_N = max(0, env_int("IMAGE_EVERY_N", 6))    # Cứ N tin trả lời tự gửi 1 ảnh (0 = chỉ gửi khi được xin)
 MAX_SPEECH_CHARS = 600                                 # Giới hạn độ dài lời nói mỗi voice (tiết kiệm, nói nhanh)
 MEDIA_PAUSE_RATE_LIMIT = 30 * 60                       # Bị giới hạn lượt gọi (429): tạm dừng loại media đó 30 phút
 MEDIA_PAUSE_CONFIG_ERROR = 3600                        # Lỗi khóa/credit/tên model (401-404): tạm dừng 1 giờ
@@ -119,7 +114,7 @@ MEDIA_PAUSE_CONFIG_ERROR = 3600                        # Lỗi khóa/credit/tên
 # --- Ảnh buổi sáng: Seedream 5.5 trên SandBase, mỗi ngày 1 tấm (TRẢ PHÍ ~$0.02/ảnh 1K) ---
 SANDBASE_RUN_URL = "https://api.sandbase.ai/v1/run"
 DAILY_PHOTO_MODEL = env("DAILY_PHOTO_MODEL", "bytedance/seedream/5.5")
-DAILY_PHOTO_ENABLED = env("DAILY_PHOTO_ENABLED", "2") != "0"
+DAILY_PHOTO_ENABLED = env("DAILY_PHOTO_ENABLED", "1") != "0"
 DAILY_PHOTO_HOUR = env_int("DAILY_PHOTO_HOUR", 8)      # Giờ gửi (theo TZ_OFFSET_HOURS)
 DAILY_PHOTO_WINDOW = 3                                 # Bot bận/khởi động trễ thì vẫn gửi bù trong 3 giờ
 DAILY_PHOTO_MAX_TRIES = 3                              # Tối đa 3 lần thử mỗi ngày (tránh đốt tiền khi lỗi)
@@ -685,7 +680,7 @@ def maybe_send_proactive():
         schedule_next(now)
         save_history(history)
         logging.info("Đã nhắn trước (chưa trả lời: %s)", store["unanswered"])
-        enqueue_media(CHAT_ID, text, None)   # Kèm voice/ảnh theo cấu hình (không bao giờ ném lỗi)
+        enqueue_media(CHAT_ID, text)   # Kèm voice theo cấu hình (không bao giờ ném lỗi)
     except Exception as e:
         # Lỗi mạng / API: thử lại sau 1 phút, không làm sập vòng lặp
         logging.error("Lỗi khi nhắn trước: %s", e)
@@ -693,57 +688,17 @@ def maybe_send_proactive():
 
 
 # ============================================================
-# VOICE + ẢNH (chạy ở luồng nền để không làm chậm việc nhận tin)
+# VOICE (chạy ở luồng nền để không làm chậm việc nhận tin)
 # ============================================================
-# Ảnh luôn là chân dung SFW của một phụ nữ trưởng thành, mặc đồ kín đáo, nằm trên giường
-# (Recraft từ chối nội dung NSFW nên prompt giữ trong giới hạn đó).
-IMAGE_PROMPT = (
-    "Photorealistic photo of a beautiful adult Vietnamese woman, 25 years old, long dark hair, "
-    "natural makeup, gentle smile, lying on a bed, {pose}, wearing {outfit}, {setting}, {mood}. "
-    "Tasteful and elegant, fully clothed, soft cinematic lighting, shallow depth of field, high detail."
-)
-IMAGE_POSES = [
-    "lying on her side with her head resting on her hand, looking at the camera",
-    "lying on her back with her hair spread across the pillow, looking up at the camera",
-    "lying on her stomach with her chin propped on her folded arms, smiling at the camera",
-    "lying on the bed hugging a soft pillow, looking at the camera with a sweet smile",
-    "lying on her side holding a phone, glancing playfully at the camera",
-]
-IMAGE_OUTFITS = [
-    "a cozy oversized white knit sweater and long sleep pants",
-    "a satin pajama set with long sleeves and long pants",
-    "a soft pastel hoodie and cotton lounge pants",
-    "a cream-colored cardigan over a simple t-shirt and long pants",
-]
-IMAGE_SETTINGS = [
-    "white linen bedsheets in a bright bedroom with morning light through sheer curtains",
-    "a cozy bedroom lit by a warm bedside lamp in the evening",
-    "a bedroom decorated with warm fairy lights at night",
-    "a minimalist bedroom with soft golden-hour sunlight",
-]
-IMAGE_MOODS = ["soft and romantic mood", "relaxed and dreamy mood", "warm and cozy atmosphere"]
-IMAGE_CAPTIONS = [
-    "Em đây nè anh 😘",
-    "Nhớ anh quá, em nằm đợi anh nè 💕",
-    "Anh thấy em hôm nay xinh không? 🥰",
-    "Chụp riêng cho anh đó nha 😘",
-    "Em đang nhớ anh nè 💋",
-]
-
-# Nhận diện tin nhắn đang xin ảnh: "ảnh", "selfie", "pic", "photo", hoặc "gửi/cho/xem/chụp/khoe ... hình"
-IMAGE_REQUEST = re.compile(
-    r"(ảnh|selfie|\bpic\b|\bphoto\b|(gửi|cho|xem|chụp|khoe|show)\s+(\S+\s+){0,2}hình)", re.I
-)
 ACTION_PATTERN = re.compile(r"\*[^*]*\*")                                             # Cử chỉ *...*
 EMOJI_PATTERN = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]+")  # Emoji, ký hiệu
 
 media_session = requests.Session()           # Session riêng cho luồng nền (tránh dùng chung với luồng chính)
-media_queue = queue.Queue(maxsize=4)         # Hàng đợi việc tạo voice/ảnh
-media_pause = {"voice": 0.0, "image": 0.0}   # Thời điểm được phép thử lại từng loại media
-media_state = {"replies": 0, "since_image": 0}
+media_queue = queue.Queue(maxsize=4)         # Hàng đợi việc tạo voice
+media_pause = {"voice": 0.0}   # Thời điểm được phép thử lại từng loại media
+media_state = {"replies": 0}
 media_info = {   # Dùng cho lệnh /media
     "voice": {"last_ok": 0.0, "last_error": ""},
-    "image": {"last_ok": 0.0, "last_error": ""},
 }
 
 
@@ -760,7 +715,7 @@ def media_blocked(kind):
 
 
 def media_note_error(kind, message):
-    """Lưu lý do lỗi gần nhất của voice/ảnh để lệnh /media hiển thị (đã che khóa bí mật)."""
+    """Lưu lý do lỗi gần nhất của voice để lệnh /media hiển thị (đã che khóa bí mật)."""
     for secret in (TELEGRAM_BOT_TOKEN, TOKENROUTER_API_KEY, STATE_REPO_TOKEN, OPENROUTER_API_KEY, SANDBASE_API_KEY):
         if secret:
             message = message.replace(secret, "***")
@@ -871,41 +826,6 @@ def generate_voice(text):
     return pcm_to_mp3(audio)
 
 
-def build_image_prompt():
-    """Mỗi ảnh một tư thế/trang phục/bối cảnh khác nhau để không bị lặp."""
-    return IMAGE_PROMPT.format(
-        pose=random.choice(IMAGE_POSES),
-        outfit=random.choice(IMAGE_OUTFITS),
-        setting=random.choice(IMAGE_SETTINGS),
-        mood=random.choice(IMAGE_MOODS),
-    )
-
-
-def generate_image():
-    """Tạo ảnh bằng Recraft V4.1 Flash V2. Trả về (bytes, media_type), hoặc None nếu lỗi."""
-    payload = {"model": IMAGE_MODEL, "prompt": build_image_prompt(), "n": 1, "aspect_ratio": "3:4"}
-    resp = media_session.post(IMAGE_URL, headers=or_headers(), json=payload, timeout=(5, 90))
-    if resp.status_code >= 400:
-        media_failed("image", resp)
-        return None
-    data = resp.json()
-    items = data.get("data") if isinstance(data, dict) else None
-    if not items:
-        logging.error("Ảnh: phản hồi không có dữ liệu ảnh")
-        media_note_error("image", "phản hồi không có dữ liệu ảnh")
-        return None
-    item = items[0]
-    if item.get("b64_json"):
-        image = base64.b64decode(item["b64_json"])
-    elif item.get("url"):
-        image = media_session.get(item["url"], timeout=(5, 60)).content
-    else:
-        logging.error("Ảnh: phản hồi thiếu b64_json/url")
-        media_note_error("image", "phản hồi thiếu b64_json/url")
-        return None
-    return image, (item.get("media_type") or "image/png")
-
-
 def media_chat_action(chat_id, action):
     """Hiện 'đang ghi âm...' / 'đang gửi ảnh...'. Lỗi ở đây không quan trọng nên bỏ qua."""
     try:
@@ -916,7 +836,7 @@ def media_chat_action(chat_id, action):
 
 
 def tg_upload(method, fields, files):
-    """Gửi file (voice/ảnh) lên Telegram bằng multipart/form-data."""
+    """Gửi file (voice) lên Telegram bằng multipart/form-data."""
     url = "https://api.telegram.org/bot{}/{}".format(TELEGRAM_BOT_TOKEN, method)
     resp = media_session.post(url, data=fields, files=files, timeout=(5, 60))
     resp.raise_for_status()
@@ -934,23 +854,8 @@ def send_voice_for(chat_id, reply_text):
         logging.info("Đã gửi voice")
 
 
-def send_image_for(chat_id):
-    media_chat_action(chat_id, "upload_photo")
-    result = generate_image()
-    if result:
-        image, media_type = result
-        ext = {"image/jpeg": "jpg", "image/webp": "webp"}.get(media_type, "png")
-        tg_upload(
-            "sendPhoto",
-            {"chat_id": chat_id, "caption": random.choice(IMAGE_CAPTIONS)},
-            {"photo": ("linh.{}".format(ext), image, media_type)},
-        )
-        media_info["image"]["last_ok"] = time.time()
-        logging.info("Đã gửi ảnh")
-
-
 def process_media_job(job):
-    """Gửi voice rồi tới ảnh. Mỗi loại lỗi riêng, không kéo theo loại kia."""
+    """Gửi voice; lỗi voice không ảnh hưởng tin nhắn chữ."""
     chat_id = job["chat_id"]
     if job["voice"] and not media_blocked("voice"):
         try:
@@ -958,12 +863,6 @@ def process_media_job(job):
         except Exception as e:
             logging.error("Lỗi gửi voice: %s", e)
             media_note_error("voice", str(e))
-    if job["image"] and not media_blocked("image"):
-        try:
-            send_image_for(chat_id)
-        except Exception as e:
-            logging.error("Lỗi gửi ảnh: %s", e)
-            media_note_error("image", str(e))
 
 
 def media_worker():
@@ -980,10 +879,10 @@ def media_worker():
 
 def start_media_worker():
     if not OPENROUTER_API_KEY:
-        logging.info("Không có OPENROUTER_API_KEY: bot chỉ nhắn chữ (không voice/ảnh).")
+        logging.info("Không có OPENROUTER_API_KEY: không có voice.")
         return
     threading.Thread(target=media_worker, daemon=True).start()
-    logging.info("Đã bật luồng media (voice=%s, ảnh=%s, bộ chuyển âm thanh=%s)", VOICE_ENABLED, IMAGE_ENABLED, audio_encoder())
+    logging.info("Đã bật luồng voice (voice=%s, bộ chuyển âm thanh=%s)", VOICE_ENABLED, audio_encoder())
 
 
 def fmt_duration(seconds):
@@ -996,14 +895,13 @@ def fmt_duration(seconds):
 
 
 def media_status_text():
-    """Báo cáo trạng thái voice/ảnh để bạn biết ngay vì sao chưa gửi được (lệnh /media)."""
-    lines = ["Trạng thái voice/ảnh:"]
+    """Báo cáo trạng thái voice để bạn biết ngay vì sao chưa gửi được (lệnh /media)."""
+    lines = ["Trạng thái voice:"]
     lines.append("• OPENROUTER_API_KEY: {}".format(
         "có" if OPENROUTER_API_KEY else "CHƯA CÓ (kiểm tra secret và file bot.yml)"))
     lines.append("• Bộ chuyển PCM sang MP3: {}".format(audio_encoder() or "CHƯA CÓ (cần lameenc hoặc ffmpeg)"))
     for kind, label, enabled in (
         ("voice", "Voice", VOICE_ENABLED and store.get("voice_on", True)),
-        ("image", "Ảnh", IMAGE_ENABLED),
     ):
         info = media_info[kind]
         parts = ["bật" if enabled else "tắt"]
@@ -1016,35 +914,26 @@ def media_status_text():
         if info["last_error"]:
             parts.append("lỗi gần nhất: {}".format(info["last_error"]))
         lines.append("• {}: {}".format(label, "; ".join(parts)))
-    lines.append('Gõ "/media test" để thử gửi ngay một voice và một ảnh.')
+    lines.append('Gõ "/media test" để thử gửi ngay một voice.')
     return "\n".join(lines)
 
 
-def enqueue_media(chat_id, reply_text, user_text, force_image=False):
+def enqueue_media(chat_id, reply_text):
     """
-    Quyết định lần trả lời này có kèm voice/ảnh không rồi đưa vào hàng đợi.
+    Quyết định lần trả lời này có kèm voice không rồi đưa vào hàng đợi.
     Không bao giờ ném lỗi, để chuyện media không bao giờ làm hỏng việc nhắn chữ.
     """
     try:
         if not OPENROUTER_API_KEY:
             return
         media_state["replies"] += 1
-        media_state["since_image"] += 1
 
         want_voice = bool(
             VOICE_ENABLED and store.get("voice_on", True) and reply_text
             and media_state["replies"] % VOICE_EVERY_N == 0
         )
-        asked = bool(user_text and IMAGE_REQUEST.search(user_text))                 # Chủ nhân xin ảnh
-        auto = IMAGE_EVERY_N > 0 and media_state["since_image"] >= IMAGE_EVERY_N     # Đến lượt tự gửi ảnh
-        want_image = IMAGE_ENABLED and (force_image or asked or auto)
-        if want_image:
-            media_state["since_image"] = 0
-
-        if want_voice or want_image:
-            media_queue.put_nowait(
-                {"chat_id": chat_id, "text": reply_text, "voice": want_voice, "image": want_image}
-            )
+        if want_voice:
+            media_queue.put_nowait({"chat_id": chat_id, "text": reply_text, "voice": True})
     except queue.Full:
         logging.warning("Hàng đợi media đầy, bỏ qua lần này")
     except Exception as e:
@@ -1057,26 +946,23 @@ def enqueue_media(chat_id, reply_text, user_text, force_image=False):
 # Ảnh cận mặt một phụ nữ trưởng thành, ăn mặc kín đáo, làm đúng hành động được nhắc trong tin nhắn.
 # Prompt ảnh CHỈ lấy từ cấu hình PHOTO_* (GitHub Secrets), không bao giờ chép nội dung chat vào.
 # Giá trị mặc định cố tình trung tính để mã nguồn public không lộ nội dung nhân vật.
-# PHOTO_SCENES: mỗi dòng một cảnh, 5 phần cách nhau bằng dấu |
-#   tên | từ khóa 1, từ khóa 2 | hành động (tiếng Việt) | hành động (tiếng Anh) | lời nhắn dự phòng
+# PHOTO_SCENES: mỗi dòng một cảnh:  ten_canh | prompt   (prompt được điền vào {action} của PHOTO_PROMPT)
 # PHOTO_OUTFITS, PHOTO_SETTINGS: mỗi dòng một lựa chọn.
-DEFAULT_PHOTO_SCENES = (
-    "chao | chào | mỉm cười vẫy tay chào | smiling and waving hello | Chào buổi sáng nha anh 😊"
-)
+DEFAULT_PHOTO_SCENES = "chao | smiling and waving hello"
+PHOTO_FALLBACK_CAPTION = "Chào buổi sáng nha anh 😊 Em gửi anh tấm ảnh nè!"
 
 
 def parse_scenes(text):
-    """Đổi các dòng cấu hình thành {tên: (từ khóa, hành động VN, hành động EN, lời dự phòng)}."""
+    """Đổi các dòng 'ten_canh | prompt' thành {tên: prompt}."""
     scenes = {}
     for number, line in enumerate(text.splitlines(), 1):
         if not line.strip():
             continue
-        parts = [p.strip() for p in line.split("|", 4)]
-        if len(parts) != 5 or not all(parts[i] for i in (0, 2, 3, 4)):
+        name, _, prompt = (part.strip() for part in line.partition("|"))
+        if not (name and prompt):
             logging.warning("PHOTO_SCENES: bỏ qua dòng %s vì sai định dạng", number)   # Không in nội dung ra log
             continue
-        words = tuple(unicodedata.normalize("NFC", w.strip()).lower() for w in parts[1].split(",") if w.strip())
-        scenes[parts[0]] = (words, parts[2], parts[3], parts[4])
+        scenes[name] = prompt
     return scenes
 
 
@@ -1093,26 +979,15 @@ PHOTO_PROMPT = env("PHOTO_PROMPT", (
 ))
 # Lời kèm ảnh dùng nhân vật riêng (không dùng SYSTEM_PROMPT) để chữ luôn khớp với ảnh.
 PHOTO_CAPTION_PROMPT = env("PHOTO_CAPTION_PROMPT", (
-    "Bạn là Linh, 19 tuổi. Xưng 'em', gọi 'anh'. Viết tiếng Việt, ngắn gọn, tự nhiên."
+    "Bạn là Linh, 25 tuổi. Xưng 'em', gọi 'anh'. Viết tiếng Việt, ngắn gọn, tự nhiên."
 ))
 
 photo_timer = {"retry_at": 0.0}
 photo_info = {"last_error": ""}
 
 
-def pick_scene(history):
-    """Chọn cảnh khớp với hành động trong các tin Linh đã nhắn gần đây; không có thì đổi kiểu ngẫu nhiên."""
-    recent = [m["content"] for m in history if m.get("role") == "assistant"][-4:]
-    recent.reverse()   # Tin mới nhất xét trước
-    actions = [" ".join(ACTION_PATTERN.findall(t)) for t in recent]
-    for texts in (actions, recent):   # Ưu tiên cử chỉ *...*, sau đó mới tới cả câu
-        for text in texts:
-            low = unicodedata.normalize("NFC", text).lower()
-            for key, scene in PHOTO_SCENES.items():
-                if key == store.get("photo_scene"):
-                    continue
-                if any(re.search(r"(?<!\w){}(?!\w)".format(re.escape(word)), low) for word in scene[0]):
-                    return key
+def pick_scene():
+    """Chọn ngẫu nhiên một cảnh, tránh lặp cảnh vừa gửi."""
     return random.choice([k for k in PHOTO_SCENES if k != store.get("photo_scene")] or list(PHOTO_SCENES))
 
 
@@ -1121,10 +996,10 @@ def generate_daily_photo(scene):
     headers = {"Authorization": "Bearer {}".format(SANDBASE_API_KEY), "Content-Type": "application/json"}
     payload = {
         "model": DAILY_PHOTO_MODEL,
-        "prompt": PHOTO_PROMPT.replace("{action}", PHOTO_SCENES[scene][2])
+        "prompt": PHOTO_PROMPT.replace("{action}", PHOTO_SCENES[scene])
                               .replace("{outfit}", random.choice(PHOTO_OUTFITS))
                               .replace("{setting}", random.choice(PHOTO_SETTINGS)),
-        "aspect_ratio": "3:4",
+        "aspect_ratio": "9:16",
         "resolution": "1K",
         "output_format": "jpeg",
         "num_images": 1,
@@ -1157,23 +1032,23 @@ def generate_daily_photo(scene):
 
 
 def photo_caption(scene):
-    """Lời nhắn kèm ảnh, mô tả đúng hành động trong ảnh. Model chữ lỗi thì dùng câu có sẵn."""
+    """Lời nhắn kèm ảnh, dựa trên mô tả của cảnh. Model chữ lỗi thì dùng câu có sẵn."""
     instruction = (
-        "[Tình huống: buổi sáng, em gửi anh một tấm ảnh cận mặt em đang {}. Viết 2-3 câu chào buổi sáng đi kèm "
-        "ảnh, nhắc đúng hành động đó.]".format(PHOTO_SCENES[scene][1])
+        "[Tình huống: buổi sáng, em gửi anh một tấm ảnh của em. Mô tả ảnh: {}. Viết 2-3 câu chào buổi sáng "
+        "bằng tiếng Việt đi kèm ảnh, khớp với mô tả.]".format(PHOTO_SCENES[scene])
     )
     try:
         return call_llm([{"role": "system", "content": PHOTO_CAPTION_PROMPT},
                          {"role": "user", "content": instruction}])[:1000]
     except Exception as e:
         logging.error("Ảnh sáng: không viết được lời, dùng câu có sẵn (%s)", scrub(str(e))[:150])
-        return PHOTO_SCENES[scene][3]
+        return PHOTO_FALLBACK_CAPTION
 
 
 def send_morning_photo():
     """Tạo ảnh, gửi kèm lời nhắn, lưu vào lịch sử. Lỗi thì ném exception."""
     history = load_history()
-    scene = pick_scene(history)
+    scene = pick_scene()
     image = generate_daily_photo(scene)
     caption = photo_caption(scene)
     send_typing(CHAT_ID)
@@ -1250,18 +1125,17 @@ def handle_update(update):
         push_state()
         return True
 
-    # Lệnh /media: xem trạng thái voice/ảnh. "/media test": bỏ tạm dừng và thử gửi ngay 1 voice + 1 ảnh
+    # Lệnh /media: xem trạng thái voice. "/media test": bỏ tạm dừng và thử gửi ngay 1 voice
     if command.startswith("/media"):
         if "test" in command and OPENROUTER_API_KEY:
-            media_pause["voice"] = media_pause["image"] = 0.0
+            media_pause["voice"] = 0.0
             try:
                 media_queue.put_nowait({
                     "chat_id": chat_id,
                     "text": "Anh ơi, em đang thử giọng nói cho anh nghe nè, anh nghe rõ không?",
                     "voice": VOICE_ENABLED,
-                    "image": IMAGE_ENABLED,
                 })
-                send_message(chat_id, "Em đang thử gửi voice và ảnh, anh đợi một chút rồi gõ /media để xem kết quả nhé.")
+                send_message(chat_id, "Em đang thử gửi voice, anh đợi một chút rồi gõ /media để xem kết quả nhé.")
             except queue.Full:
                 send_message(chat_id, "Em đang bận gửi dở, anh thử lại sau nhé.")
         else:
@@ -1285,15 +1159,6 @@ def handle_update(update):
             photo_info["last_error"] = scrub(str(e))[:200]
             logging.error("Ảnh sáng lỗi: %s", photo_info["last_error"])
             send_message(chat_id, "Em gửi ảnh chưa được. Lỗi: {}".format(photo_info["last_error"]))
-        return True
-
-    # Lệnh /anh: gửi ngay một ảnh
-    if command.startswith("/anh"):
-        if not (OPENROUTER_API_KEY and IMAGE_ENABLED) or media_blocked("image"):
-            send_message(chat_id, "Em chưa gửi ảnh được lúc này, lát nữa anh thử lại nhé 💕")
-        else:
-            send_message(chat_id, "Đợi em xíu nha, em chọn tấm xinh nhất cho anh 😘")
-            enqueue_media(chat_id, "", None, force_image=True)
         return True
 
     # Lệnh /voice: bật/tắt tin nhắn thoại (lưu lại để lần chạy sau vẫn nhớ)
@@ -1324,8 +1189,8 @@ def handle_update(update):
     history.append({"role": "assistant", "content": reply})
     save_history(history)
 
-    # Chữ đã gửi xong; voice/ảnh gửi nối tiếp ở luồng nền (lỗi media không ảnh hưởng gì ở trên)
-    enqueue_media(chat_id, reply, text)
+    # Chữ đã gửi xong; voice gửi nối tiếp ở luồng nền (lỗi media không ảnh hưởng gì ở trên)
+    enqueue_media(chat_id, reply)
     return True
 
 
@@ -1348,7 +1213,7 @@ def shutdown(offset):
             tg_call("getUpdates", {"offset": offset, "timeout": 0, "limit": 1, "allowed_updates": ["message"]})
         except Exception as e:
             logging.error("Không xác nhận được offset khi thoát: %s", e)
-    # Chờ tối đa 60s cho voice/ảnh đang tạo dở được gửi nốt rồi mới thoát
+    # Chờ tối đa 60s cho voice đang tạo dở được gửi nốt rồi mới thoát
     waited = 0
     while media_queue.unfinished_tasks and waited < 60:
         time.sleep(1)
@@ -1390,7 +1255,7 @@ def main():
     else:
         return 1
 
-    start_media_worker()   # Luồng nền tạo voice/ảnh (bỏ qua nếu không có OPENROUTER_API_KEY)
+    start_media_worker()   # Luồng nền tạo voice (bỏ qua nếu không có OPENROUTER_API_KEY)
 
     # Tiếp tục đồng hồ nhắn trước từ mốc tương tác cuối (đã lưu từ lượt chạy trước)
     schedule_next(store["last_event"] or time.time())
