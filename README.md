@@ -33,6 +33,11 @@ Vào repo chạy bot → **Settings → Secrets and variables → Actions → Ne
 | `SYSTEM_PROMPT` | Không | Prompt nhân vật; để trống dùng mặc định |
 | `STYLE_REMINDER` | Không | Lời nhắc phong cách |
 | `PROACTIVE_INSTRUCTION` | Không | Chỉ dẫn tin nhắn chủ động |
+| `PHOTO_SCENES` | Không | Mỗi dòng một cảnh: `tên \| từ khóa, từ khóa \| hành động VN \| hành động EN \| lời dự phòng` |
+| `PHOTO_OUTFITS` | Không | Trang phục, mỗi dòng một lựa chọn |
+| `PHOTO_SETTINGS` | Không | Bối cảnh, mỗi dòng một lựa chọn |
+| `PHOTO_PROMPT` | Không | Prompt tạo ảnh, giữ `{action}`, `{outfit}`, `{setting}` |
+| `PHOTO_CAPTION_PROMPT` | Không | Prompt viết lời kèm ảnh |
 
 `Có*` nghĩa là cần ít nhất một trong hai khóa chat. Nên tạo cả hai để có dự phòng. Nếu chỉ có một khóa, bot tự bỏ nhà cung cấp còn lại.
 

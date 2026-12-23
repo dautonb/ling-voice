@@ -77,17 +77,17 @@ LLM_ORDER = env("LLM_ORDER", "sandbase,tokenrouter")   # SandBase chính, TokenR
 GH_API = "https://api.github.com"
 STATE_FILE = env("STATE_FILE", "state.json")   # Tên file lưu bộ nhớ; 2 bot dùng chung repo dữ liệu thì mỗi bot một tên
 
-MEMORY_WINDOW = 39           # Số tin gần nhất gửi kèm làm ngữ cảnh mỗi lần gọi API
-MAX_STORED_MESSAGES = 60000     # Chỉ cần lưu hơn 14 tin một chút -> mỗi lần lưu rất nhẹ
+MEMORY_WINDOW = 14           # Số tin gần nhất gửi kèm làm ngữ cảnh mỗi lần gọi API
+MAX_STORED_MESSAGES = 60     # Chỉ cần lưu hơn 14 tin một chút -> mỗi lần lưu rất nhẹ
 POLL_TIMEOUT = 20            # Long Polling: Telegram giữ kết nối tối đa 20s nếu chưa có tin mới
 RETRY_DELAY = 5              # Giây chờ khi lỗi mạng / lỗi API trước khi thử lại
 MAX_RETRY_PER_UPDATE = 3     # Một tin nhắn lỗi tối đa 3 lần thì bỏ qua
 
 # --- Tính năng Linh chủ động nhắn trước khi chủ nhân im lặng ---
 PROACTIVE_ENABLED = True
-PROACTIVE_MIN_IDLE = 1 * 1800
-PROACTIVE_MAX_IDLE = 1 * 3600
-MAX_UNANSWERED_PROACTIVE = 20000     # Nhắn trước tối đa 2 tin liên tiếp nếu chưa được trả lời
+PROACTIVE_MIN_IDLE = 2 * 3600
+PROACTIVE_MAX_IDLE = 3 * 3600
+MAX_UNANSWERED_PROACTIVE = 2     # Nhắn trước tối đa 2 tin liên tiếp nếu chưa được trả lời
 QUIET_START_HOUR = 0             # Không nhắn trước từ 0h...
 QUIET_END_HOUR = 7               # ...đến 7h sáng (theo TZ_OFFSET_HOURS)
 PROACTIVE_RETRY_DELAY = 60
@@ -1055,59 +1055,46 @@ def enqueue_media(chat_id, reply_text, user_text, force_image=False):
 # ẢNH BUỔI SÁNG (Seedream 5.5 trên SandBase)
 # ============================================================
 # Ảnh cận mặt một phụ nữ trưởng thành, ăn mặc kín đáo, làm đúng hành động được nhắc trong tin nhắn.
-# Prompt ảnh CHỈ lấy từ danh sách cố định dưới đây, không bao giờ chép nội dung chat vào.
-# Mỗi cảnh: từ khóa nhận diện trong tin nhắn, hành động (tiếng Việt cho model chữ),
-# hành động (tiếng Anh cho model ảnh), lời nhắn dự phòng.
-PHOTO_SCENES = {
-    "hon_gio": (("hôn", "thơm", "chụt", "moa"), "chu môi hôn gió một cái",
-                "blowing a cute kiss toward the camera with one hand near her chin",
-                "Chụt một cái chào buổi sáng nè anh 😘 Dậy đi làm ngoan nha, em nhớ anh lắm đó!"),
-    "phung_phiu": (("phụng phịu", "chu môi", "dỗi", "hờn", "hứ"), "phồng má phụng phịu dỗi anh",
-                   "puffing her cheeks in a playful adorable pout",
-                   "Hứ, sáng ra chưa thấy anh hỏi em gì hết á 😤 Nhìn mặt em phụng phịu nè, dỗ đi!"),
-    "nhay_mat": (("nháy mắt",), "nháy mắt cười với anh",
-                 "winking with a bright playful smile",
-                 "Nháy mắt cái tiếp năng lượng cho anh nè 😉 Hôm nay làm việc giỏi nha!"),
-    "ca_phe": (("cà phê", "cafe", "trà sữa"), "cầm ly cà phê sữa mời anh",
-               "holding a glass of Vietnamese iced milk coffee close to her face and smiling",
-               "Cà phê của anh nè ☕ Uống cùng em một ngụm rồi đi làm nha, thương anh!"),
-    "chong_cam": (("chống cằm", "nhìn anh", "ngắm anh"), "chống cằm ngắm anh",
-                  "resting her chin on both hands, gazing warmly into the camera",
-                  "Em đang chống cằm ngắm anh nè 🥰 Chào buổi sáng, đừng có nhìn ai khác đó nha!"),
-    "vuon_vai": (("vươn vai", "ngáp", "ngái ngủ", "dụi mắt"), "dụi mắt ngái ngủ mới dậy",
-                 "sleepily rubbing one eye with a soft just-woke-up smile",
-                 "Em mới dậy còn ngái ngủ nè 🥱 Mở mắt ra là nhớ anh liền, chào buổi sáng!"),
-    "ban_tim": (("thả tim", "bắn tim", "trái tim"), "bắn tim bằng ngón tay",
-                "making a small finger heart next to her cheek and smiling",
-                "Bắn tim cho anh nè 🫰 Bắt lấy đi rồi cất kỹ nha, chào buổi sáng!"),
-    "an_sang": (("ăn sáng", "bánh mì"), "cầm ổ bánh mì ăn sáng, nhắc anh ăn cùng",
-                "about to take a bite of a Vietnamese banh mi, cheerful eyes",
-                "Em ăn sáng rồi nè 🥖 Anh cũng phải ăn đàng hoàng đó, không là em giận!"),
-}
-PHOTO_OUTFITS = [
-    "a cozy crew-neck knit sweater",
-    "a soft pastel hoodie",
-    "a white collared shirt buttoned up",
-    "a simple crew-neck t-shirt with a cardigan",
-    "a pastel ao dai",
-]
-PHOTO_SETTINGS = [
-    "in a bright kitchen",
-    "on a balcony with green plants",
-    "at a sunny cafe table",
-    "by a window with sheer curtains",
-]
-PHOTO_PROMPT = (
-    "Photorealistic close-up portrait, head and shoulders, of a beautiful adult Vietnamese woman, "
-    "25 years old, long black hair, soft natural makeup, {action}, wearing {outfit}, {setting}, "
-    "soft morning light, casual smartphone selfie style. Tasteful and wholesome, fully clothed, "
-    "no text, no watermark."
+# Prompt ảnh CHỈ lấy từ cấu hình PHOTO_* (GitHub Secrets), không bao giờ chép nội dung chat vào.
+# Giá trị mặc định cố tình trung tính để mã nguồn public không lộ nội dung nhân vật.
+# PHOTO_SCENES: mỗi dòng một cảnh, 5 phần cách nhau bằng dấu |
+#   tên | từ khóa 1, từ khóa 2 | hành động (tiếng Việt) | hành động (tiếng Anh) | lời nhắn dự phòng
+# PHOTO_OUTFITS, PHOTO_SETTINGS: mỗi dòng một lựa chọn.
+DEFAULT_PHOTO_SCENES = (
+    "chao | chào | mỉm cười vẫy tay chào | smiling and waving hello | Chào buổi sáng nha anh 😊"
 )
+
+
+def parse_scenes(text):
+    """Đổi các dòng cấu hình thành {tên: (từ khóa, hành động VN, hành động EN, lời dự phòng)}."""
+    scenes = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        parts = [p.strip() for p in line.split("|", 4)]
+        if len(parts) != 5 or not all(parts[i] for i in (0, 2, 3, 4)):
+            logging.warning("PHOTO_SCENES: bỏ qua dòng %s vì sai định dạng", number)   # Không in nội dung ra log
+            continue
+        words = tuple(unicodedata.normalize("NFC", w.strip()).lower() for w in parts[1].split(",") if w.strip())
+        scenes[parts[0]] = (words, parts[2], parts[3], parts[4])
+    return scenes
+
+
+def env_lines(name, default):
+    return [line.strip() for line in env(name).splitlines() if line.strip()] or default
+
+
+PHOTO_SCENES = parse_scenes(env("PHOTO_SCENES")) or parse_scenes(DEFAULT_PHOTO_SCENES)
+PHOTO_OUTFITS = env_lines("PHOTO_OUTFITS", ["a casual t-shirt"])
+PHOTO_SETTINGS = env_lines("PHOTO_SETTINGS", ["by a window"])
+PHOTO_PROMPT = env("PHOTO_PROMPT", (
+    "Photorealistic portrait, head and shoulders, of an adult woman, 25 years old, {action}, "
+    "wearing {outfit}, {setting}. Wholesome, fully clothed, no text."
+))
 # Lời kèm ảnh dùng nhân vật riêng (không dùng SYSTEM_PROMPT) để chữ luôn khớp với ảnh.
-PHOTO_CAPTION_PROMPT = (
-    "Bạn là Linh, 25 tuổi, bạn gái ảo ngọt ngào, nũng nịu, hay ghen yêu. Xưng 'em', gọi 'anh'. "
-    "Viết tiếng Việt, tự nhiên như nhắn tin, lãng mạn, không gợi dục."
-)
+PHOTO_CAPTION_PROMPT = env("PHOTO_CAPTION_PROMPT", (
+    "Bạn là Linh, 25 tuổi. Xưng 'em', gọi 'anh'. Viết tiếng Việt, ngắn gọn, tự nhiên."
+))
 
 photo_timer = {"retry_at": 0.0}
 photo_info = {"last_error": ""}
@@ -1126,7 +1113,7 @@ def pick_scene(history):
                     continue
                 if any(re.search(r"(?<!\w){}(?!\w)".format(re.escape(word)), low) for word in scene[0]):
                     return key
-    return random.choice([k for k in PHOTO_SCENES if k != store.get("photo_scene")])
+    return random.choice([k for k in PHOTO_SCENES if k != store.get("photo_scene")] or list(PHOTO_SCENES))
 
 
 def generate_daily_photo(scene):
@@ -1134,8 +1121,9 @@ def generate_daily_photo(scene):
     headers = {"Authorization": "Bearer {}".format(SANDBASE_API_KEY), "Content-Type": "application/json"}
     payload = {
         "model": DAILY_PHOTO_MODEL,
-        "prompt": PHOTO_PROMPT.format(action=PHOTO_SCENES[scene][2], outfit=random.choice(PHOTO_OUTFITS),
-                                      setting=random.choice(PHOTO_SETTINGS)),
+        "prompt": PHOTO_PROMPT.replace("{action}", PHOTO_SCENES[scene][2])
+                              .replace("{outfit}", random.choice(PHOTO_OUTFITS))
+                              .replace("{setting}", random.choice(PHOTO_SETTINGS)),
         "aspect_ratio": "3:4",
         "resolution": "1K",
         "output_format": "jpeg",
