@@ -24,6 +24,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
@@ -76,17 +77,17 @@ LLM_ORDER = env("LLM_ORDER", "sandbase,tokenrouter")   # SandBase chính, TokenR
 GH_API = "https://api.github.com"
 STATE_FILE = env("STATE_FILE", "state.json")   # Tên file lưu bộ nhớ; 2 bot dùng chung repo dữ liệu thì mỗi bot một tên
 
-MEMORY_WINDOW = 39           # Số tin gần nhất gửi kèm làm ngữ cảnh mỗi lần gọi API
-MAX_STORED_MESSAGES = 60000     # Chỉ cần lưu hơn 14 tin một chút -> mỗi lần lưu rất nhẹ
+MEMORY_WINDOW = 14           # Số tin gần nhất gửi kèm làm ngữ cảnh mỗi lần gọi API
+MAX_STORED_MESSAGES = 60     # Chỉ cần lưu hơn 14 tin một chút -> mỗi lần lưu rất nhẹ
 POLL_TIMEOUT = 20            # Long Polling: Telegram giữ kết nối tối đa 20s nếu chưa có tin mới
 RETRY_DELAY = 5              # Giây chờ khi lỗi mạng / lỗi API trước khi thử lại
 MAX_RETRY_PER_UPDATE = 3     # Một tin nhắn lỗi tối đa 3 lần thì bỏ qua
 
 # --- Tính năng Linh chủ động nhắn trước khi chủ nhân im lặng ---
 PROACTIVE_ENABLED = True
-PROACTIVE_MIN_IDLE = 1 * 1800
-PROACTIVE_MAX_IDLE = 1 * 3600
-MAX_UNANSWERED_PROACTIVE = 20000     # Nhắn trước tối đa 2 tin liên tiếp nếu chưa được trả lời
+PROACTIVE_MIN_IDLE = 2 * 3600
+PROACTIVE_MAX_IDLE = 3 * 3600
+MAX_UNANSWERED_PROACTIVE = 2     # Nhắn trước tối đa 2 tin liên tiếp nếu chưa được trả lời
 QUIET_START_HOUR = 0             # Không nhắn trước từ 0h...
 QUIET_END_HOUR = 7               # ...đến 7h sáng (theo TZ_OFFSET_HOURS)
 PROACTIVE_RETRY_DELAY = 60
@@ -114,6 +115,15 @@ IMAGE_EVERY_N = max(0, env_int("IMAGE_EVERY_N", 6))    # Cứ N tin trả lời 
 MAX_SPEECH_CHARS = 600                                 # Giới hạn độ dài lời nói mỗi voice (tiết kiệm, nói nhanh)
 MEDIA_PAUSE_RATE_LIMIT = 30 * 60                       # Bị giới hạn lượt gọi (429): tạm dừng loại media đó 30 phút
 MEDIA_PAUSE_CONFIG_ERROR = 3600                        # Lỗi khóa/credit/tên model (401-404): tạm dừng 1 giờ
+
+# --- Ảnh buổi sáng: Seedream 5.5 trên SandBase, mỗi ngày 1 tấm (TRẢ PHÍ ~$0.02/ảnh 1K) ---
+SANDBASE_RUN_URL = "https://api.sandbase.ai/v1/run"
+DAILY_PHOTO_MODEL = env("DAILY_PHOTO_MODEL", "bytedance/seedream/5.5")
+DAILY_PHOTO_ENABLED = env("DAILY_PHOTO_ENABLED", "1") != "0"
+DAILY_PHOTO_HOUR = env_int("DAILY_PHOTO_HOUR", 8)      # Giờ gửi (theo TZ_OFFSET_HOURS)
+DAILY_PHOTO_WINDOW = 3                                 # Bot bận/khởi động trễ thì vẫn gửi bù trong 3 giờ
+DAILY_PHOTO_MAX_TRIES = 3                              # Tối đa 3 lần thử mỗi ngày (tránh đốt tiền khi lỗi)
+DAILY_PHOTO_RETRY = 600                                # Cách nhau 10 phút
 
 
 # ============================================================
@@ -151,6 +161,10 @@ store = {
     "last_event": 0.0,   # Lần cuối có tương tác (chủ nhân nhắn HOẶC Linh nhắn trước)
     "unanswered": 0,     # Số tin nhắn trước liên tiếp chưa được trả lời
     "voice_on": True,    # Bật/tắt tin nhắn thoại (lệnh /voice)
+    "photo_date": "",    # Ngày đang thử gửi ảnh buổi sáng
+    "photo_tries": 0,    # Số lần đã thử trong ngày đó
+    "photo_sent": "",    # Ngày gần nhất đã gửi thành công
+    "photo_scene": "",   # Kiểu ảnh gần nhất (để hôm sau đổi kiểu)
 }
 remote = {"sha": None, "dirty": False}  # sha của file trên repo; dirty = có thay đổi chưa lưu được
 
@@ -234,6 +248,11 @@ def load_store():
             pass
     if isinstance(data.get("voice_on"), bool):
         store["voice_on"] = data["voice_on"]
+    for key in ("photo_date", "photo_sent", "photo_scene"):
+        if isinstance(data.get(key), str):
+            store[key] = data[key]
+    if isinstance(data.get("photo_tries"), int):
+        store["photo_tries"] = data["photo_tries"]
 
 
 def load_history():
@@ -1033,6 +1052,182 @@ def enqueue_media(chat_id, reply_text, user_text, force_image=False):
 
 
 # ============================================================
+# ẢNH BUỔI SÁNG (Seedream 5.5 trên SandBase)
+# ============================================================
+# Ảnh cận mặt một phụ nữ trưởng thành, ăn mặc kín đáo, làm đúng hành động được nhắc trong tin nhắn.
+# Prompt ảnh CHỈ lấy từ danh sách cố định dưới đây, không bao giờ chép nội dung chat vào.
+# Mỗi cảnh: từ khóa nhận diện trong tin nhắn, hành động (tiếng Việt cho model chữ),
+# hành động (tiếng Anh cho model ảnh), lời nhắn dự phòng.
+PHOTO_SCENES = {
+    "hon_gio": (("hôn", "thơm", "chụt", "moa"), "chu môi hôn gió một cái",
+                "blowing a cute kiss toward the camera with one hand near her chin",
+                "Chụt một cái chào buổi sáng nè anh 😘 Dậy đi làm ngoan nha, em nhớ anh lắm đó!"),
+    "phung_phiu": (("phụng phịu", "chu môi", "dỗi", "hờn", "hứ"), "phồng má phụng phịu dỗi anh",
+                   "puffing her cheeks in a playful adorable pout",
+                   "Hứ, sáng ra chưa thấy anh hỏi em gì hết á 😤 Nhìn mặt em phụng phịu nè, dỗ đi!"),
+    "nhay_mat": (("nháy mắt",), "nháy mắt cười với anh",
+                 "winking with a bright playful smile",
+                 "Nháy mắt cái tiếp năng lượng cho anh nè 😉 Hôm nay làm việc giỏi nha!"),
+    "ca_phe": (("cà phê", "cafe", "trà sữa"), "cầm ly cà phê sữa mời anh",
+               "holding a glass of Vietnamese iced milk coffee close to her face and smiling",
+               "Cà phê của anh nè ☕ Uống cùng em một ngụm rồi đi làm nha, thương anh!"),
+    "chong_cam": (("chống cằm", "nhìn anh", "ngắm anh"), "chống cằm ngắm anh",
+                  "resting her chin on both hands, gazing warmly into the camera",
+                  "Em đang chống cằm ngắm anh nè 🥰 Chào buổi sáng, đừng có nhìn ai khác đó nha!"),
+    "vuon_vai": (("vươn vai", "ngáp", "ngái ngủ", "dụi mắt"), "dụi mắt ngái ngủ mới dậy",
+                 "sleepily rubbing one eye with a soft just-woke-up smile",
+                 "Em mới dậy còn ngái ngủ nè 🥱 Mở mắt ra là nhớ anh liền, chào buổi sáng!"),
+    "ban_tim": (("thả tim", "bắn tim", "trái tim"), "bắn tim bằng ngón tay",
+                "making a small finger heart next to her cheek and smiling",
+                "Bắn tim cho anh nè 🫰 Bắt lấy đi rồi cất kỹ nha, chào buổi sáng!"),
+    "an_sang": (("ăn sáng", "bánh mì"), "cầm ổ bánh mì ăn sáng, nhắc anh ăn cùng",
+                "about to take a bite of a Vietnamese banh mi, cheerful eyes",
+                "Em ăn sáng rồi nè 🥖 Anh cũng phải ăn đàng hoàng đó, không là em giận!"),
+}
+PHOTO_OUTFITS = [
+    "a cozy crew-neck knit sweater",
+    "a soft pastel hoodie",
+    "a white collared shirt buttoned up",
+    "a simple crew-neck t-shirt with a cardigan",
+    "a pastel ao dai",
+]
+PHOTO_SETTINGS = [
+    "in a bright kitchen",
+    "on a balcony with green plants",
+    "at a sunny cafe table",
+    "by a window with sheer curtains",
+]
+PHOTO_PROMPT = (
+    "Photorealistic close-up portrait, head and shoulders, of a beautiful adult Vietnamese woman, "
+    "25 years old, long black hair, soft natural makeup, {action}, wearing {outfit}, {setting}, "
+    "soft morning light, casual smartphone selfie style. Tasteful and wholesome, fully clothed, "
+    "no text, no watermark."
+)
+# Lời kèm ảnh dùng nhân vật riêng (không dùng SYSTEM_PROMPT) để chữ luôn khớp với ảnh.
+PHOTO_CAPTION_PROMPT = (
+    "Bạn là Linh, 25 tuổi, bạn gái ảo ngọt ngào, nũng nịu, hay ghen yêu. Xưng 'em', gọi 'anh'. "
+    "Viết tiếng Việt, tự nhiên như nhắn tin, lãng mạn, không gợi dục."
+)
+
+photo_timer = {"retry_at": 0.0}
+photo_info = {"last_error": ""}
+
+
+def pick_scene(history):
+    """Chọn cảnh khớp với hành động trong các tin Linh đã nhắn gần đây; không có thì đổi kiểu ngẫu nhiên."""
+    recent = [m["content"] for m in history if m.get("role") == "assistant"][-4:]
+    recent.reverse()   # Tin mới nhất xét trước
+    actions = [" ".join(ACTION_PATTERN.findall(t)) for t in recent]
+    for texts in (actions, recent):   # Ưu tiên cử chỉ *...*, sau đó mới tới cả câu
+        for text in texts:
+            low = unicodedata.normalize("NFC", text).lower()
+            for key, scene in PHOTO_SCENES.items():
+                if key == store.get("photo_scene"):
+                    continue
+                if any(re.search(r"(?<!\w){}(?!\w)".format(re.escape(word)), low) for word in scene[0]):
+                    return key
+    return random.choice([k for k in PHOTO_SCENES if k != store.get("photo_scene")])
+
+
+def generate_daily_photo(scene):
+    """Gửi yêu cầu tới SandBase /v1/run rồi chờ kết quả. Trả về bytes ảnh, lỗi thì ném RuntimeError."""
+    headers = {"Authorization": "Bearer {}".format(SANDBASE_API_KEY), "Content-Type": "application/json"}
+    payload = {
+        "model": DAILY_PHOTO_MODEL,
+        "prompt": PHOTO_PROMPT.format(action=PHOTO_SCENES[scene][2], outfit=random.choice(PHOTO_OUTFITS),
+                                      setting=random.choice(PHOTO_SETTINGS)),
+        "aspect_ratio": "3:4",
+        "resolution": "1K",
+        "output_format": "jpeg",
+        "num_images": 1,
+    }
+
+    def read(resp):
+        if resp.status_code >= 400:
+            raise RuntimeError("HTTP {}: {}".format(resp.status_code, scrub(llm_error_text(resp))[:200]))
+        data = resp.json()
+        return data["data"] if isinstance(data.get("data"), dict) else data
+
+    run = read(session.post(SANDBASE_RUN_URL, headers=headers, json=payload, timeout=(5, 120)))
+    deadline = time.time() + 150
+    while run.get("status") not in ("completed", "failed", "timeout"):
+        if time.time() > deadline or not run.get("id"):
+            raise RuntimeError("chờ ảnh quá lâu (trạng thái: {})".format(run.get("status")))
+        time.sleep(3)
+        run_id = run["id"]
+        run = read(session.get("{}/{}".format(SANDBASE_RUN_URL, run_id), headers=headers, timeout=(5, 30)))
+        run.setdefault("id", run_id)
+    if run.get("status") != "completed":
+        raise RuntimeError("tạo ảnh {}: {}".format(run.get("status"), str(run.get("error"))[:150]))
+    outputs = run.get("output") or run.get("outputs") or []
+    url = outputs[0].get("url") if outputs and isinstance(outputs[0], dict) else None
+    if not url:
+        raise RuntimeError("phản hồi không có link ảnh")
+    image = session.get(url, timeout=(5, 60))
+    image.raise_for_status()
+    return image.content
+
+
+def photo_caption(scene):
+    """Lời nhắn kèm ảnh, mô tả đúng hành động trong ảnh. Model chữ lỗi thì dùng câu có sẵn."""
+    instruction = (
+        "[Tình huống: buổi sáng, em gửi anh một tấm ảnh cận mặt em đang {}. Viết 2-3 câu chào buổi sáng đi kèm "
+        "ảnh, nhắc đúng hành động đó.]".format(PHOTO_SCENES[scene][1])
+    )
+    try:
+        return call_llm([{"role": "system", "content": PHOTO_CAPTION_PROMPT},
+                         {"role": "user", "content": instruction}])[:1000]
+    except Exception as e:
+        logging.error("Ảnh sáng: không viết được lời, dùng câu có sẵn (%s)", scrub(str(e))[:150])
+        return PHOTO_SCENES[scene][3]
+
+
+def send_morning_photo():
+    """Tạo ảnh, gửi kèm lời nhắn, lưu vào lịch sử. Lỗi thì ném exception."""
+    history = load_history()
+    scene = pick_scene(history)
+    image = generate_daily_photo(scene)
+    caption = photo_caption(scene)
+    send_typing(CHAT_ID)
+    url = "https://api.telegram.org/bot{}/sendPhoto".format(TELEGRAM_BOT_TOKEN)
+    resp = session.post(url, data={"chat_id": CHAT_ID, "caption": caption},
+                        files={"photo": ("linh.jpg", image, "image/jpeg")}, timeout=(5, 60))
+    resp.raise_for_status()
+    store["photo_scene"] = scene
+    store["last_event"] = time.time()
+    schedule_next(store["last_event"])   # Khỏi nhắn trước dồn ngay sau ảnh
+    history.append({"role": "assistant", "content": caption})
+    save_history(history)
+    logging.info("Đã gửi ảnh buổi sáng")
+
+
+def maybe_send_daily_photo():
+    """Gọi trong vòng lặp chính: đúng giờ và hôm nay chưa gửi thì gửi."""
+    if not (DAILY_PHOTO_ENABLED and SANDBASE_API_KEY):
+        return
+    now = datetime.now(timezone(timedelta(hours=TZ_OFFSET_HOURS)))
+    if not DAILY_PHOTO_HOUR <= now.hour < DAILY_PHOTO_HOUR + DAILY_PHOTO_WINDOW:
+        return
+    today = now.strftime("%Y-%m-%d")
+    if store["photo_sent"] == today or time.time() < photo_timer["retry_at"]:
+        return
+    if store["photo_date"] != today:
+        store["photo_date"], store["photo_tries"] = today, 0
+    if store["photo_tries"] >= DAILY_PHOTO_MAX_TRIES:
+        return
+    store["photo_tries"] += 1
+    photo_timer["retry_at"] = time.time() + DAILY_PHOTO_RETRY
+    push_state()   # Ghi số lần thử TRƯỚC khi gọi API trả phí
+    try:
+        store["photo_sent"] = today    # save_history trong send_morning_photo sẽ lưu luôn mốc này
+        send_morning_photo()
+    except Exception as e:
+        store["photo_sent"] = ""
+        photo_info["last_error"] = scrub(str(e))[:200]
+        logging.error("Ảnh sáng lỗi (lần %s): %s", store["photo_tries"], photo_info["last_error"])
+
+
+# ============================================================
 # XỬ LÝ TỪNG TIN NHẮN
 # ============================================================
 def handle_update(update):
@@ -1088,6 +1283,20 @@ def handle_update(update):
     # Lệnh /llm: xem nhà cung cấp chat đang dùng, cái nào đang tạm dừng, lỗi gần nhất
     if command.startswith("/llm"):
         send_message(chat_id, llm_status_text())
+        return True
+
+    # Lệnh /sang: gửi thử ảnh buổi sáng ngay (tính phí 1 ảnh, không tính vào lượt tự gửi 8h)
+    if command.startswith("/sang"):
+        if not SANDBASE_API_KEY:
+            send_message(chat_id, "Chưa có SANDBASE_API_KEY nên em chưa gửi ảnh sáng được.")
+            return True
+        send_message(chat_id, "Đợi em xíu nha, em chụp tấm ảnh cho anh 📸")
+        try:
+            send_morning_photo()
+        except Exception as e:
+            photo_info["last_error"] = scrub(str(e))[:200]
+            logging.error("Ảnh sáng lỗi: %s", photo_info["last_error"])
+            send_message(chat_id, "Em gửi ảnh chưa được. Lỗi: {}".format(photo_info["last_error"]))
         return True
 
     # Lệnh /anh: gửi ngay một ảnh
@@ -1230,6 +1439,7 @@ def main():
                     break
 
                 # Sau mỗi lần quét: kiểm tra đã đến lúc Linh nhắn trước chưa
+                maybe_send_daily_photo()   # Ảnh 8h sáng
                 maybe_send_proactive()
 
                 # Nếu lần lưu bộ nhớ trước bị lỗi mạng thì thử lưu lại

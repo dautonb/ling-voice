@@ -9,6 +9,13 @@ Bản chạy trên GitHub Actions, dùng:
 
 Không còn AgentRouter, DeepSeek trực tiếp, User-Agent giả lập hoặc `curl_cffi`.
 
+## Ảnh buổi sáng (Seedream 5.5)
+
+- Mỗi ngày lúc 8h (giờ VN) bot gửi 1 ảnh cận mặt kèm lời chào, model `bytedance/seedream/5.5` trên SandBase.
+- Hành động trong ảnh lấy theo cử chỉ trong các tin Linh đã nhắn gần đây (hôn gió, phụng phịu, nháy mắt, cà phê...).
+- **Trả phí** khoảng $0.02/ảnh (1K): tài khoản SandBase cần có số dư. Dùng chung `SANDBASE_API_KEY`.
+- Gõ `/sang` để thử ngay. Tắt bằng `DAILY_PHOTO_ENABLED: "0"` trong workflow.
+
 ## 1. Secrets cần tạo
 
 Vào repo chạy bot → **Settings → Secrets and variables → Actions → New repository secret**:
